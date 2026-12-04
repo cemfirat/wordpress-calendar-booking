@@ -10,12 +10,28 @@ permissions:
   contents: read
 
 jobs:
+  security_baseline:
+    name: Branch security baseline
+    if: github.event_name == 'push'
+    uses: cemfirat/repository-governance/.github/workflows/security-baseline.yml@f913336d932f4376a8fa11ab618f55833e5f5b88
+    with:
+      profile: composer-npm
+
   readiness:
     name: Branch readiness
+    needs: security_baseline
+    if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
     steps:
+      - name: Require branch scan or intentional PR skip
+        if: >-
+          (github.event_name == 'push' && needs.security_baseline.result != 'success') ||
+          (github.event_name == 'pull_request' && needs.security_baseline.result != 'skipped') ||
+          (github.event_name != 'push' && github.event_name != 'pull_request')
+        run: exit 1
+
       - name: Check out plugin
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -29,7 +45,7 @@ jobs:
           coverage: none
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22'
 
