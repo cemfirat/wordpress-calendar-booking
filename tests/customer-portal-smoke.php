@@ -8,6 +8,24 @@ function wpcb_portal_assert($condition, string $message): void {
     WP_CLI::log('PASS: ' . $message);
 }
 
+/**
+ * Resolve DB_HOST like WordPress does (host, TCP port or Unix socket) for a second mysqli connection.
+ *
+ * @return array{0:string,1:int,2:?string}
+ */
+function wpcb_portal_mysqli_target(string $dbHost): array {
+    global $wpdb;
+    $parsed = $wpdb->parse_db_host($dbHost);
+    if (!is_array($parsed)) {
+        throw new RuntimeException('DB_HOST could not be parsed.');
+    }
+    [$host, $port, $socket, $isIpv6] = array_pad($parsed, 4, false);
+    if ($isIpv6 && extension_loaded('mysqlnd')) {
+        $host = '[' . $host . ']';
+    }
+    return [(string)$host, $port ? (int)$port : (int)(ini_get('mysqli.default_port') ?: 3306), $socket ? (string)$socket : null];
+}
+
 global $wpdb;
 $now = Wpcb\Support\Time::formatUtc(Wpcb\Support\Time::nowUtc());
 $typeId = (int)$wpdb->get_var("SELECT id FROM {$wpdb->prefix}wpcb_booking_types WHERE is_active = 1 ORDER BY id ASC LIMIT 1");
@@ -124,9 +142,28 @@ $repo->updateMeta($changeId, 'portal_pending_email', $changedEmail);
 $changeToken = $tokens->rotate($changeId, 'portal_email_change', Wpcb\Mail\SpecialNotificationMailer::PORTAL_EMAIL_CHANGE_TTL_MINUTES);
 
 // While another request holds the per-booking portal lock, neither link issuance nor the email switch proceeds.
-[$lockHost, $lockPort] = array_pad(explode(':', DB_HOST, 2), 2, null);
-$lockDb = new mysqli($lockHost, DB_USER, DB_PASSWORD, DB_NAME, $lockPort ? (int)$lockPort : 3306);
-$lockDb->query("SELECT GET_LOCK('wpcb_bkid_" . (int)$changeId . "', 0)");
+$defaultPort = (int)(ini_get('mysqli.default_port') ?: 3306);
+wpcb_portal_assert(wpcb_portal_mysqli_target('127.0.0.1:33306') === ['127.0.0.1', 33306, null], 'Second test connection resolves a TCP DB_HOST to host and port.');
+wpcb_portal_assert(wpcb_portal_mysqli_target('localhost:/run/custom/mysql.sock') === ['localhost', $defaultPort, '/run/custom/mysql.sock'], 'Second test connection resolves a socket DB_HOST to its Unix socket.');
+[$lockHost, $lockPort, $lockSocket] = wpcb_portal_mysqli_target((string)DB_HOST);
+$lockDb = new mysqli($lockHost, DB_USER, DB_PASSWORD, DB_NAME, $lockPort, $lockSocket);
+$lockQuery = static function (string $sql) use ($lockDb): string {
+    $result = $lockDb->query($sql);
+    return $result instanceof mysqli_result ? (string)($result->fetch_row()[0] ?? '') : '';
+};
+
+$lockName = $tokens->bookingLockName($changeId);
+wpcb_portal_assert(strlen($lockName) < 64 && strpos($lockName, (string)DB_NAME) === false, 'Booking lock name is bounded and does not embed the raw database name.');
+$realPrefix = $wpdb->prefix;
+$wpdb->prefix = $realPrefix . 'othersite_';
+$otherSiteLock = (new Wpcb\Tokens\TokenService())->bookingLockName($changeId);
+$wpdb->prefix = $realPrefix;
+wpcb_portal_assert($otherSiteLock !== $lockName, 'Booking locks are scoped to the site token table.');
+wpcb_portal_assert($lockQuery("SELECT GET_LOCK('" . $lockDb->real_escape_string($otherSiteLock) . "', 0)") === '1', 'Another site acquires its lock for the same booking ID.');
+wpcb_portal_assert($tokens->withBookingLock($changeId, static fn() => 'ran') === 'ran', 'Another site holding the same booking ID does not block this site.');
+wpcb_portal_assert($lockQuery("SELECT RELEASE_LOCK('" . $lockDb->real_escape_string($otherSiteLock) . "')") === '1', 'Another site releases its booking lock.');
+
+wpcb_portal_assert($lockQuery("SELECT GET_LOCK('" . $lockDb->real_escape_string($lockName) . "', 0)") === '1', 'Concurrent request acquires this site\'s booking lock.');
 $tokenCount = static fn() => (int)$wpdb->get_var($wpdb->prepare("SELECT COUNT(*) FROM {$wpdb->prefix}wpcb_tokens WHERE booking_id = %d AND token_type = 'portal_login'", $changeId));
 $countBefore = $tokenCount();
 $portalMails = [];
@@ -136,7 +173,7 @@ wpcb_portal_assert(!(new Wpcb\Mail\SpecialNotificationMailer())->sendPortalLogin
 wpcb_portal_assert($tokenCount() === $countBefore && !$portalMails, 'No login link is issued or mailed while the booking is locked.');
 wpcb_portal_assert(is_wp_error($controller->applyVerifiedEmailChange($changeToken)), 'Email change does not proceed while link issuance holds the booking lock.');
 wpcb_portal_assert(strtolower((string)$repo->find($changeId)->email) === $changeEmail, 'Locked email change leaves the booking email unchanged.');
-$lockDb->query("SELECT RELEASE_LOCK('wpcb_bkid_" . (int)$changeId . "')");
+wpcb_portal_assert($lockQuery("SELECT RELEASE_LOCK('" . $lockDb->real_escape_string($lockName) . "')") === '1', 'Concurrent request releases this site\'s booking lock.');
 $lockDb->close();
 
 // A failed login-token revocation must abort the email change instead of reporting success.

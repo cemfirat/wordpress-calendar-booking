@@ -201,7 +201,7 @@ final class TokenService {
      * @return mixed|\WP_Error
      */
     public function withBookingLock(int $bookingId, callable $callback) {
-        $lockName = 'wpcb_bkid_' . max(0, $bookingId);
+        $lockName = $this->bookingLockName($bookingId);
         if (!$this->acquireLock($lockName, 5)) {
             return new \WP_Error('wpcb_booking_busy', __('This action is already being processed. Please try again.', 'wordpress-calendar-booking'));
         }
@@ -211,6 +211,19 @@ final class TokenService {
         } finally {
             $this->releaseLock($lockName);
         }
+    }
+
+    /**
+     * MySQL named locks are server-wide, so scope the name to this database
+     * and token table (site prefix) via a bounded hash; 58 chars < 64 limit.
+     */
+    public function bookingLockName(int $bookingId): string {
+        global $wpdb;
+        $database = (string)($wpdb->dbname ?? '');
+        if ($database === '' && defined('DB_NAME')) {
+            $database = (string)DB_NAME;
+        }
+        return 'wpcb_bkid_' . substr(hash('sha256', $database . '|' . $this->table . '|' . max(0, $bookingId)), 0, 48);
     }
 
     /**
