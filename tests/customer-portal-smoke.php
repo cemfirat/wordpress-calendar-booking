@@ -153,7 +153,7 @@ $lockQuery = static function (string $sql) use ($lockDb): string {
 };
 
 $lockName = $tokens->bookingLockName($changeId);
-wpcb_portal_assert(strlen($lockName) < 64 && strpos($lockName, (string)DB_NAME) === false, 'Booking lock name is bounded and does not embed the raw database name.');
+wpcb_portal_assert(preg_match('/^wpcb_bkid_[0-9a-f]{48}$/', $lockName) === 1 && strlen($lockName) < 64, 'Booking lock name is a fixed prefix plus a bounded hash, so no raw database or table name is embedded.');
 $realPrefix = $wpdb->prefix;
 $wpdb->prefix = $realPrefix . 'othersite_';
 $otherSiteLock = (new Wpcb\Tokens\TokenService())->bookingLockName($changeId);
@@ -193,6 +193,25 @@ wpcb_portal_assert(is_wp_error($failed), 'Email change fails when outstanding lo
 wpcb_portal_assert(strtolower((string)$repo->find($changeId)->email) === $changeEmail, 'Failed revocation leaves the booking email unchanged.');
 wpcb_portal_assert(($repo->getMeta($changeId)['portal_pending_email'] ?? '') === $changedEmail, 'Failed revocation keeps the pending email change.');
 wpcb_portal_assert(($tokens->inspect($changeToken, 'portal_email_change')['state'] ?? '') === 'valid', 'Failed revocation leaves the confirmation link usable for a retry.');
+
+// A failed write of the new address (synthetic, limited to this one booking) must also abort the change.
+$bookingsTable = preg_quote($wpdb->prefix . 'wpcb_bookings', '/');
+$failAddressSave = static function ($sql) use ($bookingsTable, $changeId) {
+    return preg_match('/^UPDATE `' . $bookingsTable . '` SET .*`email` = .* WHERE `id` = \'?' . (int)$changeId . '\'?$/s', trim($sql)) === 1
+        ? 'UPDATE wpcb_forced_failure_missing_table SET x = 1'
+        : $sql;
+};
+add_filter('query', $failAddressSave);
+$suppressed = $wpdb->suppress_errors(true);
+$failedSave = $controller->applyVerifiedEmailChange($changeToken);
+$wpdb->suppress_errors($suppressed);
+remove_filter('query', $failAddressSave);
+wpcb_portal_assert(is_wp_error($failedSave) && $failedSave->get_error_code() === 'wpcb_portal_email_update_failed', 'Email change fails when the new address cannot be saved.');
+wpcb_portal_assert(strtolower((string)$repo->find($changeId)->email) === $changeEmail, 'Failed address save leaves the booking email unchanged.');
+wpcb_portal_assert(($repo->getMeta($changeId)['portal_pending_email'] ?? '') === $changedEmail, 'Failed address save keeps the pending email change.');
+wpcb_portal_assert(($tokens->inspect($changeToken, 'portal_email_change')['state'] ?? '') === 'valid', 'Failed address save leaves the confirmation link usable for a retry.');
+$staleLogin = $tokens->rotate($changeId, 'portal_login', Wpcb\Mail\SpecialNotificationMailer::PORTAL_LOGIN_TTL_MINUTES);
+wpcb_portal_assert(($tokens->inspect($staleLogin, 'portal_login')['state'] ?? '') === 'valid', 'A login link for the previous address is outstanding before the retried change.');
 
 $changed = $controller->applyVerifiedEmailChange($changeToken);
 wpcb_portal_assert(is_array($changed) && $changed['new_email'] === $changedEmail && $changed['old_email'] === $changeEmail, 'Verified email change switches the booking to the new address.');
