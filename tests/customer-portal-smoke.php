@@ -100,6 +100,80 @@ foreach ([$otherEmail, 'OTHER PRIVATE CUSTOMER', '+432222222', 'OTHER PRIVATE NO
     wpcb_portal_assert(strpos($otherHtml, $private) === false, 'Unauthorized booking detail leaks no private customer data.');
 }
 
+$changeEmail = 'portal-change-old@example.com';
+$changedEmail = 'portal-change-new@example.com';
+$changeId = $repo->create([
+    'booking_uuid' => wp_generate_uuid4(),
+    'booking_type_id' => $typeId,
+    'resource_id' => $resourceId,
+    'slot_start' => '2033-02-05 09:00:00',
+    'slot_end' => '2033-02-05 09:30:00',
+    'status' => Wpcb\Booking\BookingStatus::CONFIRMED,
+    'party_size' => 1,
+    'full_name' => 'Portal Email Changer',
+    'email' => $changeEmail,
+    'phone' => '+433333333',
+    'source' => 'portal-smoke',
+    'lang' => 'de',
+    'created_at' => $now,
+    'updated_at' => $now,
+]);
+wpcb_portal_assert($changeId > 0, 'Email-change fixture booking is created.');
+$staleLogin = $tokens->rotate($changeId, 'portal_login', Wpcb\Mail\SpecialNotificationMailer::PORTAL_LOGIN_TTL_MINUTES);
+$repo->updateMeta($changeId, 'portal_pending_email', $changedEmail);
+$changeToken = $tokens->rotate($changeId, 'portal_email_change', Wpcb\Mail\SpecialNotificationMailer::PORTAL_EMAIL_CHANGE_TTL_MINUTES);
+
+// While another request holds the per-booking portal lock, neither link issuance nor the email switch proceeds.
+[$lockHost, $lockPort] = array_pad(explode(':', DB_HOST, 2), 2, null);
+$lockDb = new mysqli($lockHost, DB_USER, DB_PASSWORD, DB_NAME, $lockPort ? (int)$lockPort : 3306);
+$lockDb->query("SELECT GET_LOCK('wpcb_bkid_" . (int)$changeId . "', 0)");
+$tokenCount = static fn() => (int)$wpdb->get_var($wpdb->prepare("SELECT COUNT(*) FROM {$wpdb->prefix}wpcb_tokens WHERE booking_id = %d AND token_type = 'portal_login'", $changeId));
+$countBefore = $tokenCount();
+$portalMails = [];
+$captureMail = static function ($return, array $atts) use (&$portalMails) { $portalMails[] = $atts; return true; };
+add_filter('pre_wp_mail', $captureMail, 10, 2);
+wpcb_portal_assert(!(new Wpcb\Mail\SpecialNotificationMailer())->sendPortalLogin($changeId, home_url('/customer-portal/')), 'Login link issuance waits for a concurrent email change on the same booking.');
+wpcb_portal_assert($tokenCount() === $countBefore && !$portalMails, 'No login link is issued or mailed while the booking is locked.');
+wpcb_portal_assert(is_wp_error($controller->applyVerifiedEmailChange($changeToken)), 'Email change does not proceed while link issuance holds the booking lock.');
+wpcb_portal_assert(strtolower((string)$repo->find($changeId)->email) === $changeEmail, 'Locked email change leaves the booking email unchanged.');
+$lockDb->query("SELECT RELEASE_LOCK('wpcb_bkid_" . (int)$changeId . "')");
+$lockDb->close();
+
+// A failed login-token revocation must abort the email change instead of reporting success.
+$failRevoke = static function ($sql) {
+    return stripos(ltrim($sql), 'UPDATE') === 0
+        && strpos($sql, 'wpcb_tokens') !== false
+        && strpos($sql, "'portal_login'") !== false
+        ? 'UPDATE wpcb_forced_failure_missing_table SET x = 1'
+        : $sql;
+};
+add_filter('query', $failRevoke);
+$suppressed = $wpdb->suppress_errors(true);
+$failed = $controller->applyVerifiedEmailChange($changeToken);
+$wpdb->suppress_errors($suppressed);
+remove_filter('query', $failRevoke);
+wpcb_portal_assert(is_wp_error($failed), 'Email change fails when outstanding login links cannot be revoked.');
+wpcb_portal_assert(strtolower((string)$repo->find($changeId)->email) === $changeEmail, 'Failed revocation leaves the booking email unchanged.');
+wpcb_portal_assert(($repo->getMeta($changeId)['portal_pending_email'] ?? '') === $changedEmail, 'Failed revocation keeps the pending email change.');
+wpcb_portal_assert(($tokens->inspect($changeToken, 'portal_email_change')['state'] ?? '') === 'valid', 'Failed revocation leaves the confirmation link usable for a retry.');
+
+$changed = $controller->applyVerifiedEmailChange($changeToken);
+wpcb_portal_assert(is_array($changed) && $changed['new_email'] === $changedEmail && $changed['old_email'] === $changeEmail, 'Verified email change switches the booking to the new address.');
+wpcb_portal_assert(strtolower((string)$repo->find($changeId)->email) === $changedEmail, 'Booking email is updated after verification.');
+wpcb_portal_assert(($tokens->inspect($staleLogin, 'portal_login')['state'] ?? '') === 'used', 'Email change revokes login links issued for the previous address.');
+wpcb_portal_assert(is_wp_error($tokens->consume($staleLogin, 'portal_login', static fn() => true)), 'Login link for the previous address cannot be redeemed after an email change.');
+wpcb_portal_assert(is_wp_error($controller->applyVerifiedEmailChange($changeToken)), 'Email-change confirmation link remains single-use.');
+
+wpcb_portal_assert((new Wpcb\Mail\SpecialNotificationMailer())->sendPortalLogin($changeId, home_url('/customer-portal/')), 'A new login link can be requested after the email change.');
+$lastMail = end($portalMails) ?: [];
+wpcb_portal_assert((string)($lastMail['to'] ?? '') === $changedEmail, 'The new login link is mailed to the changed address.');
+$freshLogin = preg_match('/wpcb_token=([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)/', html_entity_decode((string)($lastMail['message'] ?? ''), ENT_QUOTES | ENT_HTML5), $m) ? (string)$m[1] : '';
+remove_filter('pre_wp_mail', $captureMail, 10);
+$freshResult = $tokens->consume($freshLogin, 'portal_login', static function ($row) use ($repo) {
+    return strtolower((string)$repo->find((int)$row->booking_id)->email);
+});
+wpcb_portal_assert($freshResult === $changedEmail, 'A login link requested after the email change works for the new address.');
+
 $export = (new Wpcb\Privacy\PrivacyService())->exporter($ownEmail, 1);
 wpcb_portal_assert(!empty($export['data']), 'Portal customer booking remains available to the WordPress privacy exporter.');
 
@@ -109,7 +183,8 @@ wpcb_portal_assert($sessions->authenticate((string)$sessionToken) === null, 'Pri
 
 unset($_COOKIE[Wpcb\Portal\CustomerSessionRepository::COOKIE], $_GET['wpcb_booking']);
 $wpdb->delete($wpdb->prefix . 'wpcb_customer_sessions', ['email_hash' => (string)($stored->email_hash ?? '')]);
-foreach ([$ownId, $otherId] as $id) {
+foreach ([$ownId, $otherId, $changeId] as $id) {
+    $wpdb->delete($wpdb->prefix . 'wpcb_deliveries', ['booking_id' => $id]);
     $wpdb->delete($wpdb->prefix . 'wpcb_tokens', ['booking_id' => $id]);
     $wpdb->delete($wpdb->prefix . 'wpcb_booking_status_log', ['booking_id' => $id]);
     $wpdb->delete($wpdb->prefix . 'wpcb_booking_meta', ['booking_id' => $id]);

@@ -38,6 +38,14 @@ function wpcb_portal_mail_due(object $job): void {
     );
 }
 
+function wpcb_portal_mail_ttl_seconds(Wpcb\Tokens\TokenService $tokens, string $token, string $type): int {
+    $row = $tokens->inspect($token, $type)['row'] ?? null;
+    if (!$row) return -1;
+    $expires = Wpcb\Support\Time::parseUtc((string)$row->expires_at);
+    $created = Wpcb\Support\Time::parseUtc((string)$row->created_at);
+    return ($expires && $created) ? $expires->getTimestamp() - $created->getTimestamp() : -1;
+}
+
 add_filter('pre_wp_mail', 'wpcb_portal_mail_transport', 10, 2);
 
 global $wpdb;
@@ -77,6 +85,8 @@ wpcb_portal_mail_assert(
 );
 $firstMail = $GLOBALS['wpcb_portal_mail_calls'][count($GLOBALS['wpcb_portal_mail_calls']) - 1];
 $oldToken = wpcb_portal_mail_token($firstMail);
+wpcb_portal_mail_assert(wpcb_portal_mail_ttl_seconds($tokens, $oldToken, 'portal_login') === 600, 'Portal login token lifetime is exactly 600 seconds.');
+wpcb_portal_mail_assert(strpos((string)($firstMail['message'] ?? ''), '10 Minuten') !== false, 'Portal login mail states the 10-minute lifetime.');
 $job = wpcb_portal_mail_last_job($bookingId);
 wpcb_portal_mail_assert($job && $job->status === 'pending', 'Portal login retry job is pending.');
 $payload = json_decode((string)$job->payload_json, true);
@@ -112,6 +122,7 @@ $newToken = wpcb_portal_mail_token($retryMail);
 wpcb_portal_mail_assert($newToken !== '' && $newToken !== $oldToken, 'Portal retry rotates the login token.');
 wpcb_portal_mail_assert(($tokens->inspect($oldToken, 'portal_login')['state'] ?? '') === 'used', 'Superseded login token is revoked.');
 wpcb_portal_mail_assert(($tokens->inspect($newToken, 'portal_login')['state'] ?? '') === 'valid', 'Retried login token is valid.');
+wpcb_portal_mail_assert(wpcb_portal_mail_ttl_seconds($tokens, $newToken, 'portal_login') === 600, 'Retried portal login token lifetime is exactly 600 seconds.');
 $deliveryKey = (string)($payload['delivery_key'] ?? '');
 wpcb_portal_mail_assert(($deliveries->findByKey($deliveryKey)->status ?? '') === 'sent', 'Portal login delivery reaches sent.');
 
@@ -136,6 +147,7 @@ $emailRetry = $GLOBALS['wpcb_portal_mail_calls'][count($GLOBALS['wpcb_portal_mai
 $emailNew = wpcb_portal_mail_token($emailRetry);
 wpcb_portal_mail_assert($emailNew !== '' && $emailNew !== $emailOld, 'Email-change retry rotates its token.');
 wpcb_portal_mail_assert(($tokens->inspect($emailOld, 'portal_email_change')['state'] ?? '') === 'used', 'Superseded email-change token is revoked.');
+wpcb_portal_mail_assert(wpcb_portal_mail_ttl_seconds($tokens, $emailNew, 'portal_email_change') === 3600, 'Email-change confirmation token keeps its 3600-second lifetime.');
 wpcb_portal_mail_assert((string)($emailRetry['to'] ?? '') === $pendingEmail, 'Pending email address is reconstructed only at send time.');
 
 // If the pending address changes before retry, the queued notification becomes obsolete.
