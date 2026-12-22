@@ -1,6 +1,6 @@
 # Project status
 
-Status snapshot: 2026-11-01
+Status snapshot: 2026-12-22
 
 ## Issue #167 — recurring notifications and calendars
 
@@ -91,3 +91,34 @@ passed in [PR #241](https://github.com/cemfirat/wordpress-calendar-booking/pull/
 The initial Plugin Check errors are resolved; the latest official report has
 zero errors and the required check is green. No version, release,
 installation, or deployment change was made.
+
+## Issue #175 — first-run readiness
+
+Issue #175 remains open. `main` was read at
+`9d8f3d941051b3cd5a0f770d9837696ebb58a69a`; CI, WordPress plugin blueprint and
+WordPress Plugin Check passed on that exact commit on 2026-12-04 (runs
+[47320856176](https://github.com/cemfirat/wordpress-calendar-booking/actions/runs/47320856176),
+[47320855230](https://github.com/cemfirat/wordpress-calendar-booking/actions/runs/47320855230)
+and
+[47320855256](https://github.com/cemfirat/wordpress-calendar-booking/actions/runs/47320855256)).
+The latest listed release is v3.19.10 from 2026-09-26. Installation and live
+owner acceptance were not checked.
+
+Commit `9c29efc9b337d16717b3843f8c6f80f6e73c9045` makes the effective
+availability readiness item reject rules whose time window cannot fit the
+booking duration or whose notice period exceeds the inclusive booking horizon.
+The check remains configuration-only: existing bookings, exceptions and
+provider conflicts do not affect core setup readiness. Focused WordPress
+regressions and directly related README guidance were added. Local offline
+preflight, 10 CI-concurrency tests, 65 Python regressions, PHP syntax checks,
+Composer validation and npm lock consistency passed on this change. The
+WordPress/MySQL smoke test and exact-head branch CI have not yet run; no PR has
+been opened at this status snapshot.
+
+Still open in #175: runtime/capability and scheduler checks, supported
+public-surface placement and first-booking/test-mail guidance. Real test-mail
+arrival, a real booking and owner acceptance require a live WordPress site and
+remain unverified. No provider credentials were required or used for this
+slice. The next safe step is to push this branch and wait for exact-head branch
+readiness and Blueprint checks before opening a non-closing PR. No release,
+workflow dispatch, installation or issue closure was performed.
