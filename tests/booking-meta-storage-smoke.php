@@ -22,6 +22,19 @@ $lookalikeUpdate = 's:4:"Text";';
 $legacyCycle = 'a:4:{i:0;R:1;i:1;R:1;i:2;R:1;i:3;R:1;}';
 // 900 nested legacy arrays stay below the 10,000-character textarea limit.
 $legacyDeep = str_repeat('a:1:{i:0;', 900) . 's:4:"tief";' . str_repeat('}', 900);
+// Enum records naming a synthetic, non-existent class; PHP 8.1+ would look
+// that class up through the autoloaders if such text reached unserialize().
+$probeEnumClass = 'Wpcb_Meta_Smoke_Missing_Enum';
+$probeEnumCase = $probeEnumClass . ':Probe';
+$legacyEnum = 'E:' . strlen($probeEnumCase) . ':"' . $probeEnumCase . '";';
+$legacyEnumNested = 'a:2:{i:0;s:2:"ok";i:1;' . $legacyEnum . '}';
+// Visitor text and a legal legacy string that only contain enum-like text.
+$lookalikeEnum = 'E:9:"Kunde:Neu";';
+$legacyEnumText = 'a:2:{s:5:"Notiz";s:16:"E:9:"Kunde:Neu";";s:6:"Anzahl";i:2;}';
+$autoloadRequests = [];
+$autoloadProbe = static function (string $class) use (&$autoloadRequests): void {
+    $autoloadRequests[] = $class;
+};
 
 $validated = (new Wpcb\Forms\FieldSubmissionValidator())->validate(
     ['company' => $lookalikeText],
@@ -49,6 +62,7 @@ try {
         'updated_at' => $now,
     ], [
         'company' => $validated['company'],
+        'enum_text' => $lookalikeEnum,
         'message' => 'Bitte um Rückruf',
         'waiting_list_entry_id' => 7,
         'answers' => ['topic' => 'Beratung', 'slots' => [1, 2]],
@@ -65,6 +79,9 @@ try {
         'legacy_text' => 's:3:"Alt";',
         'legacy_deep' => $legacyDeep,
         'legacy_cycle' => $legacyCycle,
+        'legacy_enum' => $legacyEnum,
+        'legacy_enum_nested' => $legacyEnumNested,
+        'legacy_enum_text' => $legacyEnumText,
     ] as $key => $value) {
         $wpdb->insert($metaTable, ['booking_id' => $bookingId, 'meta_key' => $key, 'meta_value' => $value]);
     }
@@ -78,6 +95,14 @@ try {
         $rawValue('message') === 'Bitte um Rückruf' && $rawValue('waiting_list_entry_id') === '7',
         'Ordinary scalar metadata keeps its unchanged storage format.'
     );
+
+    spl_autoload_register($autoloadProbe, true, true);
+    class_exists($probeEnumClass);
+    wpcb_meta_storage_assert(
+        in_array($probeEnumClass, $autoloadRequests, true),
+        'The autoload probe observes class lookups.'
+    );
+    $autoloadRequests = [];
 
     $single = $repo->getMeta($bookingId);
     wpcb_meta_storage_assert(
@@ -101,6 +126,15 @@ try {
     wpcb_meta_storage_assert(
         $single['legacy_cycle'] === $legacyCycle,
         'getMeta() returns cyclic legacy data with fan-out as stored text after a bounded check.'
+    );
+    wpcb_meta_storage_assert(
+        $single['legacy_enum'] === $legacyEnum && $single['legacy_enum_nested'] === $legacyEnumNested,
+        'getMeta() returns legacy enum records, also nested in arrays, as stored text.'
+    );
+    wpcb_meta_storage_assert(
+        $single['enum_text'] === $lookalikeEnum
+            && $single['legacy_enum_text'] === ['Notiz' => $lookalikeEnum, 'Anzahl' => 2],
+        'getMeta() keeps enum-like text in visitor input and legal legacy strings readable.'
     );
 
     $batch = $repo->metaForBookings([$bookingId]);
@@ -128,6 +162,16 @@ try {
             && $field('legacy_cycle') === $legacyCycle,
         'Privacy export keeps scalar, JSON and legacy metadata output.'
     );
+    wpcb_meta_storage_assert(
+        $field('enum_text') === $lookalikeEnum
+            && $field('legacy_enum_nested') === $legacyEnumNested
+            && $field('legacy_enum_text') === wp_json_encode(['Notiz' => $lookalikeEnum, 'Anzahl' => 2]),
+        'Privacy export shows enum records as stored text and keeps enum-like strings.'
+    );
+    wpcb_meta_storage_assert(
+        !array_intersect([$probeEnumClass, 'Kunde'], $autoloadRequests),
+        'Reading legacy enum records through every read path never calls an autoloader.'
+    );
 
     $codecSource = (string)file_get_contents(WPCB_DIR . 'includes/Booking/BookingMetaCodec.php');
     wpcb_meta_storage_assert(
@@ -141,6 +185,7 @@ try {
         );
     }
 } finally {
+    spl_autoload_unregister($autoloadProbe);
     if ($bookingId > 0) {
         $wpdb->delete($metaTable, ['booking_id' => $bookingId]);
         $wpdb->delete($p . 'booking_status_log', ['booking_id' => $bookingId]);
