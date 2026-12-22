@@ -48,26 +48,33 @@ final class BookingMetaCodec {
         $serialized = trim($stored);
         // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.serialize_unserialize, WordPress.PHP.NoSilencedErrors.Discouraged -- allowed_classes=false never instantiates or autoloads classes; malformed values yield false like maybe_unserialize().
         $value = @unserialize($serialized, ['allowed_classes' => false]);
-        $budget = strlen($serialized);
-        return self::isPlainData($value, $budget) ? $value : $stored;
+        return self::isPlainData($value, strlen($serialized)) ? $value : $stored;
     }
 
     /**
-     * Accept only scalars, null and arrays of them. Without shared references
-     * a value never has more nodes than its serialized form has bytes, so the
-     * budget stops reference cycles without rejecting ordinary data.
+     * Accept only scalars, null and arrays of them, checked without recursion.
+     * Every array element costs one unit of budget before it is queued, so
+     * work and queue size stay below the serialized byte length even for
+     * shared references or cycles. Data without shared references never has
+     * more elements than its serialized form has bytes.
      *
      * @param mixed $value
      */
-    private static function isPlainData($value, int &$budget): bool {
-        if (--$budget < 0 || is_object($value)) {
-            return false;
-        }
-        if (is_array($value)) {
-            foreach ($value as $item) {
-                if (!self::isPlainData($item, $budget)) {
+    private static function isPlainData($value, int $budget): bool {
+        $pending = [$value];
+        while ($pending) {
+            $current = array_pop($pending);
+            if (is_object($current)) {
+                return false;
+            }
+            if (!is_array($current)) {
+                continue;
+            }
+            foreach ($current as $item) {
+                if (--$budget < 0) {
                     return false;
                 }
+                $pending[] = $item;
             }
         }
         return true;

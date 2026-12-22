@@ -19,7 +19,9 @@ $bookingId = 0;
 // Visitor text that only looks like PHP-serialized scalars or arrays.
 $lookalikeText = 'a:1:{i:0;s:4:"Text";}';
 $lookalikeUpdate = 's:4:"Text";';
-$legacyCycle = 'a:1:{i:0;R:1;}';
+$legacyCycle = 'a:4:{i:0;R:1;i:1;R:1;i:2;R:1;i:3;R:1;}';
+// 900 nested legacy arrays stay below the 10,000-character textarea limit.
+$legacyDeep = str_repeat('a:1:{i:0;', 900) . 's:4:"tief";' . str_repeat('}', 900);
 
 $validated = (new Wpcb\Forms\FieldSubmissionValidator())->validate(
     ['company' => $lookalikeText],
@@ -61,6 +63,7 @@ try {
     foreach ([
         'legacy_list' => 'a:2:{i:0;s:5:"Erika";i:1;s:6:"Muster";}',
         'legacy_text' => 's:3:"Alt";',
+        'legacy_deep' => $legacyDeep,
         'legacy_cycle' => $legacyCycle,
     ] as $key => $value) {
         $wpdb->insert($metaTable, ['booking_id' => $bookingId, 'meta_key' => $key, 'meta_value' => $value]);
@@ -92,8 +95,12 @@ try {
         'getMeta() still decodes legacy serialized arrays and scalars.'
     );
     wpcb_meta_storage_assert(
+        is_array($single['legacy_deep']) && maybe_serialize($single['legacy_deep']) === $legacyDeep,
+        'getMeta() still decodes a 900-level legacy array near the textarea size limit.'
+    );
+    wpcb_meta_storage_assert(
         $single['legacy_cycle'] === $legacyCycle,
-        'getMeta() returns self-referencing legacy data as stored text without endless traversal.'
+        'getMeta() returns cyclic legacy data with fan-out as stored text after a bounded check.'
     );
 
     $batch = $repo->metaForBookings([$bookingId]);
