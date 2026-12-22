@@ -346,8 +346,31 @@ final class CustomerPortalController {
     public function confirmEmailChange(): void {
         $token = sanitize_text_field(wp_unslash($_POST['wpcb_token'] ?? ''));
         $returnUrl = $this->safeReturn((string)wp_unslash($_POST['return_url'] ?? home_url('/')));
-        $oldEmail = '';
 
+        $result = $this->applyVerifiedEmailChange($token);
+        if (is_wp_error($result)) {
+            $this->redirect($returnUrl, 'action_failed');
+        }
+
+        if ($result['old_email'] !== '') {
+            $this->sessions->deleteForEmail($result['old_email']);
+        }
+        $sessionToken = $this->sessions->create($result['new_email']);
+        if (!is_wp_error($sessionToken)) {
+            $this->setSessionCookie((string)$sessionToken);
+        }
+        $this->redirect($returnUrl, 'email_changed');
+    }
+
+    /**
+     * Consume an email-change token and switch the booking to the verified
+     * address. Outstanding portal login links are revoked first so a link
+     * mailed to the previous address cannot open a session for the new one.
+     *
+     * @return array{old_email:string,new_email:string}|\WP_Error
+     */
+    public function applyVerifiedEmailChange(string $token) {
+        $oldEmail = '';
         $result = $this->tokens->consume($token, 'portal_email_change', function ($row) use (&$oldEmail) {
             $booking = $this->bookings->find((int)$row->booking_id);
             if (!$booking) {
@@ -360,24 +383,33 @@ final class CustomerPortalController {
             }
 
             $oldEmail = strtolower(sanitize_email((string)$booking->email));
-            $this->bookings->update((int)$booking->id, ['email' => $newEmail]);
+            $switched = $this->tokens->withBookingLock((int)$booking->id, function () use ($booking, $newEmail) {
+                if ($this->tokens->revokeOutstanding((int)$booking->id, 'portal_login') === null) {
+                    return new \WP_Error('wpcb_portal_login_revoke_failed', __('The email change could not be completed. Please try again.', 'wordpress-calendar-booking'));
+                }
+                $this->bookings->update((int)$booking->id, ['email' => $newEmail]);
+                $updated = $this->bookings->find((int)$booking->id);
+                if (!$updated || strtolower((string)$updated->email) !== $newEmail) {
+                    return new \WP_Error('wpcb_portal_email_update_failed', __('The email change could not be completed. Please try again.', 'wordpress-calendar-booking'));
+                }
+                return true;
+            });
+            if (is_wp_error($switched)) {
+                return $switched;
+            }
             $this->bookings->deleteMeta((int)$booking->id, 'portal_pending_email');
             $this->bookings->logEvent((int)$booking->id, (string)$booking->status, 'customer_email_changed', 'customer_portal', 'Customer verified a new email address');
             return $newEmail;
         });
 
-        if (is_wp_error($result) || !is_string($result)) {
-            $this->redirect($returnUrl, 'action_failed');
+        if (is_wp_error($result)) {
+            return $result;
+        }
+        if (!is_string($result)) {
+            return new \WP_Error('wpcb_portal_email_change_failed', __('The email change could not be completed. Please try again.', 'wordpress-calendar-booking'));
         }
 
-        if ($oldEmail !== '') {
-            $this->sessions->deleteForEmail($oldEmail);
-        }
-        $sessionToken = $this->sessions->create($result);
-        if (!is_wp_error($sessionToken)) {
-            $this->setSessionCookie((string)$sessionToken);
-        }
-        $this->redirect($returnUrl, 'email_changed');
+        return ['old_email' => $oldEmail, 'new_email' => $result];
     }
 
     private function bookingList(string $title, array $rows, string $returnUrl): string {

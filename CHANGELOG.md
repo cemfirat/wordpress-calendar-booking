@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Shorten customer-portal login links to 10 minutes (first send and retries); email-change confirmation links keep their 60-minute lifetime.
+- Revoke outstanding portal login links when a booking's email change is verified, serialized per booking against link issuance so a link always belongs to the address it was sent to. A failed revocation aborts the change and keeps the confirmation link usable.
+
 ## 3.19.10
 
 - Validate configured text, email, textarea, checkbox, select and radio fields through one shared server-side contract before ordinary or waiting-list reservation writes.
