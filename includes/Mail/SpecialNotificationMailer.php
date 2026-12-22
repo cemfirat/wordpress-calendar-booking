@@ -11,6 +11,10 @@ use Wpcb\VideoMeetings\VideoMeetingRepository;
 use Wpcb\WaitingList\WaitingListRepository;
 
 final class SpecialNotificationMailer {
+    // ASVS V6.5.5: authentication magic links must expire within 10 minutes.
+    public const PORTAL_LOGIN_TTL_MINUTES = 10;
+    public const PORTAL_EMAIL_CHANGE_TTL_MINUTES = 60;
+
     private BookingRepository $bookings;
     private DeliveryRepository $deliveries;
     private TokenService $tokens;
@@ -26,15 +30,14 @@ final class SpecialNotificationMailer {
     }
 
     public function sendPortalLogin(int $bookingId, string $returnUrl): bool {
-        $booking = $this->bookings->find($bookingId);
-        $email = $booking ? strtolower(sanitize_email((string)$booking->email)) : '';
-        if (!$booking || !is_email($email)) {
+        $issued = $this->issuePortalLoginToken($bookingId);
+        if (is_wp_error($issued) || $issued === null) {
             return false;
         }
+        [$email, $token] = $issued;
 
         $returnPath = $this->returnPath($returnUrl);
         $deliveryKey = 'mail:user:' . $bookingId . ':portal-login:' . wp_generate_uuid4();
-        $token = $this->tokens->rotate($bookingId, 'portal_login', 30);
         $url = $this->portalUrl('login', $token, $returnPath);
         $state = $this->attempt(
             $bookingId,
@@ -45,7 +48,7 @@ final class SpecialNotificationMailer {
             __('Kundenportal – Anmeldelink', 'wordpress-calendar-booking'),
             sprintf(
                 /* translators: %s: one-time customer portal login URL. */
-                __("Öffnen Sie Ihr Kundenportal über diesen Link:\n\n%s\n\nDer Link ist 30 Minuten gültig und kann nur einmal verwendet werden.", 'wordpress-calendar-booking'),
+                __("Öffnen Sie Ihr Kundenportal über diesen Link:\n\n%s\n\nDer Link ist 10 Minuten gültig und kann nur einmal verwendet werden.", 'wordpress-calendar-booking'),
                 $url
             )
         );
@@ -74,7 +77,7 @@ final class SpecialNotificationMailer {
 
         $returnPath = $this->returnPath($returnUrl);
         $deliveryKey = 'mail:user:' . $bookingId . ':portal-email-change:' . wp_generate_uuid4();
-        $token = $this->tokens->rotate($bookingId, 'portal_email_change', 60);
+        $token = $this->tokens->rotate($bookingId, 'portal_email_change', self::PORTAL_EMAIL_CHANGE_TTL_MINUTES);
         $url = $this->portalUrl('email-change', $token, $returnPath);
         $state = $this->attempt(
             $bookingId,
@@ -241,15 +244,16 @@ final class SpecialNotificationMailer {
     }
 
     private function retryPortalLogin(int $bookingId, string $deliveryKey, array $payload): array {
-        $booking = $this->bookings->find($bookingId);
-        $email = $booking ? strtolower(sanitize_email((string)$booking->email)) : '';
-        if (!$booking || !is_email($email)
-            || !hash_equals((string)($payload['recipient_hash'] ?? ''), $this->recipientHash($email))
-        ) {
+        $expectedHash = (string)($payload['recipient_hash'] ?? '');
+        $issued = $this->issuePortalLoginToken($bookingId, $expectedHash);
+        if (is_wp_error($issued)) {
+            return ['ok' => false, 'message' => 'Portal login token issuance is busy; retry later.'];
+        }
+        if ($issued === null) {
             return $this->obsolete($deliveryKey, 'Portal login recipient changed before retry.');
         }
+        [$email, $token] = $issued;
 
-        $token = $this->tokens->rotate($bookingId, 'portal_login', 30);
         $url = $this->portalUrl('login', $token, (string)($payload['return_path'] ?? '/'));
         return $this->retryAttempt(
             $bookingId,
@@ -260,10 +264,30 @@ final class SpecialNotificationMailer {
             __('Kundenportal – Anmeldelink', 'wordpress-calendar-booking'),
             sprintf(
                 /* translators: %s: one-time customer portal login URL. */
-                __("Öffnen Sie Ihr Kundenportal über diesen Link:\n\n%s\n\nDer Link ist 30 Minuten gültig und kann nur einmal verwendet werden.", 'wordpress-calendar-booking'),
+                __("Öffnen Sie Ihr Kundenportal über diesen Link:\n\n%s\n\nDer Link ist 10 Minuten gültig und kann nur einmal verwendet werden.", 'wordpress-calendar-booking'),
                 $url
             )
         );
+    }
+
+    /**
+     * Read the current booking address and issue a login link for it under
+     * the per-booking lock shared with the verified email-change flow.
+     *
+     * @return array{0:string,1:string}|\WP_Error|null Null when no valid (or the expected) recipient exists.
+     */
+    private function issuePortalLoginToken(int $bookingId, ?string $expectedRecipientHash = null) {
+        return $this->tokens->withBookingLock($bookingId, function () use ($bookingId, $expectedRecipientHash) {
+            $booking = $this->bookings->find($bookingId);
+            $email = $booking ? strtolower(sanitize_email((string)$booking->email)) : '';
+            if (!$booking || !is_email($email)) {
+                return null;
+            }
+            if ($expectedRecipientHash !== null && !hash_equals($expectedRecipientHash, $this->recipientHash($email))) {
+                return null;
+            }
+            return [$email, $this->tokens->rotate($bookingId, 'portal_login', self::PORTAL_LOGIN_TTL_MINUTES)];
+        });
     }
 
     private function retryPortalEmailChange(int $bookingId, string $deliveryKey, array $payload): array {
@@ -280,7 +304,7 @@ final class SpecialNotificationMailer {
             return $this->obsolete($deliveryKey, 'Pending portal email address changed before retry.');
         }
 
-        $token = $this->tokens->rotate($bookingId, 'portal_email_change', 60);
+        $token = $this->tokens->rotate($bookingId, 'portal_email_change', self::PORTAL_EMAIL_CHANGE_TTL_MINUTES);
         $url = $this->portalUrl('email-change', $token, (string)($payload['return_path'] ?? '/'));
         return $this->retryAttempt(
             $bookingId,

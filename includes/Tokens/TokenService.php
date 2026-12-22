@@ -21,6 +21,7 @@ final class TokenService {
         }
 
         global $wpdb;
+        $now = Time::nowUtc();
         for ($attempt = 0; $attempt < 5; ++$attempt) {
             $selector = $this->base64UrlEncode(random_bytes(self::SELECTOR_BYTES));
             $verifier = $this->base64UrlEncode(random_bytes(self::VERIFIER_BYTES));
@@ -32,9 +33,9 @@ final class TokenService {
                     'token_selector' => $selector,
                     'token_hash' => $this->verifierHash($selector, $type, $verifier),
                     'expires_at' => Time::formatUtc(
-                        Time::nowUtc()->modify('+' . max(1, $ttlMinutes) . ' minutes')
+                        $now->modify('+' . max(1, $ttlMinutes) . ' minutes')
                     ),
-                    'created_at' => Time::formatUtc(Time::nowUtc()),
+                    'created_at' => Time::formatUtc($now),
                 ]
             );
 
@@ -160,21 +161,7 @@ final class TokenService {
         global $wpdb;
         $now = Time::formatUtc(Time::nowUtc());
         if ($type !== null && $type !== '') {
-            return max(
-                0,
-                (int)$wpdb->query(
-                    $wpdb->prepare(
-                        "UPDATE {$this->table}
-                         SET used_at = %s
-                         WHERE booking_id = %d
-                         AND token_type = %s
-                         AND used_at IS NULL",
-                        $now,
-                        $bookingId,
-                        $type
-                    )
-                )
-            );
+            return max(0, (int)$this->revokeTypeQuery($bookingId, $type));
         }
 
         return max(
@@ -188,6 +175,72 @@ final class TokenService {
                     $now,
                     $bookingId
                 )
+            )
+        );
+    }
+
+    /**
+     * Revoke all outstanding tokens of one type for a booking, reporting
+     * database failures instead of treating them as "nothing to revoke".
+     *
+     * @return int|null Number of revoked tokens, or null when the update failed.
+     */
+    public function revokeOutstanding(int $bookingId, string $type): ?int {
+        if ($bookingId < 1 || $type === '') {
+            return null;
+        }
+
+        $updated = $this->revokeTypeQuery($bookingId, $type);
+        return $updated === false ? null : (int)$updated;
+    }
+
+    /**
+     * Serialize per-booking portal identity changes (link issuance vs. email
+     * change) so an issued link always belongs to the address read with it.
+     *
+     * @return mixed|\WP_Error
+     */
+    public function withBookingLock(int $bookingId, callable $callback) {
+        $lockName = $this->bookingLockName($bookingId);
+        if (!$this->acquireLock($lockName, 5)) {
+            return new \WP_Error('wpcb_booking_busy', __('This action is already being processed. Please try again.', 'wordpress-calendar-booking'));
+        }
+
+        try {
+            return $callback();
+        } finally {
+            $this->releaseLock($lockName);
+        }
+    }
+
+    /**
+     * MySQL named locks are server-wide, so scope the name to this database
+     * and token table (site prefix) via a bounded hash; 58 chars < 64 limit.
+     */
+    public function bookingLockName(int $bookingId): string {
+        global $wpdb;
+        $database = (string)($wpdb->dbname ?? '');
+        if ($database === '' && defined('DB_NAME')) {
+            $database = (string)DB_NAME;
+        }
+        return 'wpcb_bkid_' . substr(hash('sha256', $database . '|' . $this->table . '|' . max(0, $bookingId)), 0, 48);
+    }
+
+    /**
+     * @return int|false
+     */
+    private function revokeTypeQuery(int $bookingId, string $type) {
+        global $wpdb;
+        return $wpdb->query(
+            $wpdb->prepare(
+                "UPDATE {$this->table}
+                 SET used_at = %s
+                 WHERE booking_id = %d
+                 AND token_type = %s
+                 AND used_at IS NULL",
+                Time::formatUtc(Time::nowUtc()),
+                $bookingId,
+                $type
             )
         );
     }

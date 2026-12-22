@@ -152,7 +152,7 @@ State-changing REST requests require an `Idempotency-Key` header. Outbound lifec
 
 Add `[wpcb_customer_portal]` to a normal WordPress page to provide self-service access without creating WordPress customer accounts. Customers request a one-time magic link by email; the link opens a scanner-safe confirmation screen and creates an encrypted, HttpOnly portal session only after an explicit POST confirmation.
 
-Authenticated customers can see only bookings matching their verified session email, open booking details, cancel or reschedule active appointments through the same server-side lifecycle services used elsewhere, and update contact details. Email-address changes require a second one-time verification link before the booking email is changed. Portal mutations use per-session CSRF tokens, login requests are rate-limited, and WordPress privacy erasure revokes matching portal sessions.
+Authenticated customers can see only bookings matching their verified session email, open booking details, cancel or reschedule active appointments through the same server-side lifecycle services used elsewhere, and update contact details. Email-address changes require a second one-time verification link before the booking email is changed. Login links expire after 10 minutes, and confirming an email change revokes login links still outstanding for the previous address. Portal mutations use per-session CSRF tokens, login requests are rate-limited, and WordPress privacy erasure revokes matching portal sessions.
 
 
 ## Payments
