@@ -2,6 +2,7 @@
 namespace Wpcb\Privacy;
 
 use Wpcb\Admin\Settings;
+use Wpcb\Booking\BookingMetaCodec;
 use Wpcb\Booking\BookingStatus;
 use Wpcb\Support\Time;
 use Wpcb\Portal\CustomerSessionRepository;
@@ -356,8 +357,7 @@ final class PrivacyService {
             if (in_array((string)$row->meta_key, $technical, true)) {
                 continue;
             }
-            $value = maybe_unserialize($row->meta_value);
-            $out[(string)$row->meta_key] = $value;
+            $out[(string)$row->meta_key] = BookingMetaCodec::maybeUnserialize($row->meta_value);
         }
         return $out;
     }
