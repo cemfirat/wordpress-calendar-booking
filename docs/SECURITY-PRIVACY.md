@@ -12,6 +12,10 @@ The browser never supplies authoritative availability. The server issues short-l
 
 Public booking submissions can use honeypot, minimum-form-time and IP-scoped rate-limit checks. The rate limiter uses only the server-observed `REMOTE_ADDR`; forwarding headers are not trusted implicitly. The address is transformed into an HMAC-SHA-256 transient key using WordPress secret salt material, and the transient value stores only a request counter. The raw address and a reversible unsalted digest are not stored by the Guard.
 
+### Stored form metadata
+
+Visitor form values are stored as booking metadata: scalar values as plain text and structured values as JSON. Like WordPress metadata, text that merely looks PHP-serialized is serialized once more on write, so it is read back as the identical text. Older PHP-serialized scalars and arrays remain readable, but `Wpcb\\Booking\\BookingMetaCodec` unserializes them with `allowed_classes => false` for every read path (booking repository and privacy exporter) and returns the stored text unchanged whenever it would contain an object. Stored metadata therefore never instantiates or autoloads PHP classes.
+
 ## Concurrency
 
 Conflict checking and reservation creation occur in one serialized critical section. Re-check after acquiring the lock.
