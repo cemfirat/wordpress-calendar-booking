@@ -8,6 +8,22 @@ function wpcb_api_assert($condition, string $message): void {
     WP_CLI::log('PASS: ' . $message);
 }
 
+function wpcb_api_idempotency_exposes(string $plain): bool {
+    global $wpdb;
+    $rows = $wpdb->get_col("SELECT response_json FROM {$wpdb->prefix}wpcb_api_idempotency");
+    foreach ($rows as $json) {
+        if (strpos((string)$json, $plain) !== false) {
+            return true;
+        }
+    }
+    return false;
+}
+
+function wpcb_api_latest_idempotency_record(): ?object {
+    global $wpdb;
+    return $wpdb->get_row("SELECT id, response_json FROM {$wpdb->prefix}wpcb_api_idempotency ORDER BY id DESC LIMIT 1") ?: null;
+}
+
 if (!did_action('rest_api_init')) {
     do_action('rest_api_init');
 }
@@ -50,8 +66,21 @@ $endpointId = (int)($createdData['id'] ?? 0);
 $secret = (string)($createdData['secret'] ?? '');
 wpcb_api_assert($endpointId > 0 && strlen($secret) >= 32, 'Webhook creation returns the generated secret once.');
 
+$secretBox = new Wpcb\Security\SecretBox();
+$createRecord = wpcb_api_latest_idempotency_record();
+$storedCreate = json_decode((string)($createRecord->response_json ?? ''), true);
+$storedCreateSecret = (string)($storedCreate['data']['secret'] ?? '');
+wpcb_api_assert(!wpcb_api_idempotency_exposes($secret), 'Idempotency storage does not contain the created webhook secret in cleartext.');
+wpcb_api_assert(
+    ($storedCreate['data']['id'] ?? 0) === $endpointId
+        && $secretBox->formatVersion($storedCreateSecret) !== ''
+        && $secretBox->decrypt($storedCreateSecret) === $secret,
+    'Created webhook secret is kept for idempotent replay only as authenticated ciphertext.'
+);
+
 $replay = rest_do_request($create);
 wpcb_api_assert($replay->get_status() === 201 && ($replay->get_data()['data']['id'] ?? 0) === $endpointId, 'Webhook endpoint creation is idempotent.');
+wpcb_api_assert($replay->get_data() === $created->get_data(), 'Webhook endpoint creation replay returns the original response including the secret.');
 
 $conflict = new WP_REST_Request('POST', '/wpcb/v1/webhooks/endpoints');
 $conflict->set_header('Content-Type', 'application/json');
@@ -117,6 +146,43 @@ foreach (['PRIVATE WEBHOOK NAME', 'private-webhook@example.com', '+431111111', '
 $deliveryRows = (new Wpcb\Webhooks\WebhookDeliveryRepository())->recent(20);
 $sent = array_values(array_filter($deliveryRows, static fn($row) => (int)$row->booking_id === $bookingId && $row->status === 'sent'));
 wpcb_api_assert(count($sent) === 1 && (int)$sent[0]->response_code === 204, 'Successful webhook delivery is visible in administrator delivery history.');
+
+$endpointRepo = new Wpcb\Webhooks\WebhookEndpointRepository();
+$rotate = new WP_REST_Request('POST', '/wpcb/v1/webhooks/endpoints/' . $endpointId);
+$rotate->set_header('Content-Type', 'application/json');
+$rotate->set_header('Idempotency-Key', 'endpoint-rotate-' . $endpointId);
+$rotate->set_body(wp_json_encode(array_merge($createBody, ['rotate_secret' => true])));
+$rotated = rest_do_request($rotate);
+$rotatedSecret = (string)($rotated->get_data()['data']['secret'] ?? '');
+wpcb_api_assert($rotated->get_status() === 200 && strlen($rotatedSecret) >= 32 && !hash_equals($secret, $rotatedSecret), 'Secret rotation returns the new webhook secret once.');
+wpcb_api_assert($endpointRepo->secret($endpointRepo->find($endpointId)) === $rotatedSecret, 'Rotated webhook secret is the active signing secret.');
+
+$rotateRecord = wpcb_api_latest_idempotency_record();
+$storedRotate = json_decode((string)($rotateRecord->response_json ?? ''), true);
+$storedRotateSecret = (string)($storedRotate['data']['secret'] ?? '');
+wpcb_api_assert(!wpcb_api_idempotency_exposes($rotatedSecret) && !wpcb_api_idempotency_exposes($secret), 'Idempotency storage does not contain created or rotated webhook secrets in cleartext.');
+wpcb_api_assert(
+    ($storedRotate['data']['id'] ?? 0) === $endpointId
+        && $secretBox->formatVersion($storedRotateSecret) !== ''
+        && $secretBox->decrypt($storedRotateSecret) === $rotatedSecret,
+    'Rotated webhook secret is kept for idempotent replay only as authenticated ciphertext.'
+);
+
+$rotateReplay = rest_do_request($rotate);
+wpcb_api_assert($rotateReplay->get_status() === 200 && $rotateReplay->get_data() === $rotated->get_data(), 'Secret rotation replay returns the original response including the rotated secret.');
+wpcb_api_assert($endpointRepo->secret($endpointRepo->find($endpointId)) === $rotatedSecret, 'Secret rotation replay does not rotate the secret again.');
+
+$unauthenticated = $storedRotate;
+$unauthenticated['data']['secret'] = $rotatedSecret;
+$wpdb->update($wpdb->prefix . 'wpcb_api_idempotency', ['response_json' => wp_json_encode($unauthenticated)], ['id' => (int)$rotateRecord->id]);
+$unauthenticatedReplay = rest_do_request($rotate);
+$unauthenticatedData = $unauthenticatedReplay->get_data()['data'] ?? [];
+wpcb_api_assert(
+    $unauthenticatedReplay->get_status() === 200
+        && ($unauthenticatedData['id'] ?? 0) === $endpointId
+        && !array_key_exists('secret', $unauthenticatedData),
+    'Replay omits a stored secret that fails authentication, such as a pre-fix cleartext record.'
+);
 
 $transition = new WP_REST_Request('POST', '/wpcb/v1/bookings/' . $bookingId . '/transition');
 $transition->set_header('Content-Type', 'application/json');
