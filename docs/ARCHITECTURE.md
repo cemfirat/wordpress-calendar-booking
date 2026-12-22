@@ -144,7 +144,7 @@ The REST API is an adapter around domain services; it is not a second booking en
 
 ## Outbound webhooks
 
-Webhook endpoint secrets are encrypted at rest and only returned at creation/rotation boundaries. Outbound lifecycle payloads have stable event/delivery identifiers and a schema version, are signed with HMAC-SHA256 and are queued through the leased retry system.
+Webhook endpoint secrets are encrypted at rest and only returned at creation/rotation boundaries. Idempotent replays of those requests restore the secret from the same authenticated encryption; the persisted idempotency response never contains it in cleartext, and a stored value that fails authentication is omitted from the replay. Outbound lifecycle payloads have stable event/delivery identifiers and a schema version, are signed with HMAC-SHA256 and are queued through the leased retry system.
 
 Endpoints require valid HTTPS URLs. Delivery history is redacted and does not expose signing secrets.
 

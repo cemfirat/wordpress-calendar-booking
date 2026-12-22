@@ -13,6 +13,7 @@ use Wpcb\Webhooks\WebhookEndpointRepository;
 
 final class RestController {
     private const NS = 'wpcb/v1';
+    private const WEBHOOK_SECRET_PATHS = [['data', 'secret']];
 
     public function boot(): void {
         add_action('rest_api_init', [$this, 'register']);
@@ -312,7 +313,7 @@ final class RestController {
                     'secret' => (string)$saved['secret'],
                 ],
             ], 201);
-        });
+        }, self::WEBHOOK_SECRET_PATHS);
     }
 
     public function updateWebhookEndpoint(\WP_REST_Request $request) {
@@ -334,7 +335,7 @@ final class RestController {
                 $data['secret'] = (string)$saved['secret'];
             }
             return new \WP_REST_Response(['data' => $data], 200);
-        });
+        }, self::WEBHOOK_SECRET_PATHS);
     }
 
     public function deleteWebhookEndpoint(\WP_REST_Request $request) {
@@ -370,7 +371,7 @@ final class RestController {
         return $response;
     }
 
-    private function idempotent(\WP_REST_Request $request, callable $callback) {
+    private function idempotent(\WP_REST_Request $request, callable $callback, array $secretPaths = []) {
         $key = trim((string)$request->get_header('Idempotency-Key'));
         if ($key === '' || strlen($key) > 190) {
             return new \WP_Error('wpcb_api_idempotency_required', 'A valid Idempotency-Key header is required.', ['status' => 400]);
@@ -386,8 +387,7 @@ final class RestController {
             if (!hash_equals((string)$existing->request_hash, $requestHash)) {
                 return new \WP_Error('wpcb_api_idempotency_conflict', 'Idempotency key was already used with a different request.', ['status' => 409]);
             }
-            $decoded = json_decode((string)$existing->response_json, true);
-            return new \WP_REST_Response($decoded, (int)$existing->status_code);
+            return new \WP_REST_Response($repo->response($existing, $secretPaths), (int)$existing->status_code);
         }
 
         $response = rest_ensure_response($callback());
@@ -397,7 +397,7 @@ final class RestController {
 
         $data = $response->get_data();
         $status = $response->get_status();
-        $repo->store($scope, $requestHash, $status, $data);
+        $repo->store($scope, $requestHash, $status, $data, $secretPaths);
         return $response;
     }
 }
