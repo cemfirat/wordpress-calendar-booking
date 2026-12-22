@@ -27,7 +27,7 @@ class BookingRepository {
             $wpdb->insert($this->metaTable, [
                 'booking_id' => $id,
                 'meta_key' => (string)$key,
-                'meta_value' => is_scalar($value) ? (string)$value : wp_json_encode($value),
+                'meta_value' => BookingMetaCodec::encode($value),
             ]);
         }
         $this->log($id, null, $data['status'], 'create', 'system', 'Buchung erstellt');
@@ -106,7 +106,7 @@ class BookingRepository {
             $wpdb->insert($this->metaTable, [
                 'booking_id' => $bookingId,
                 'meta_key' => (string)$key,
-                'meta_value' => is_scalar($value) ? (string)$value : wp_json_encode($value),
+                'meta_value' => BookingMetaCodec::encode($value),
             ]);
         }
     }
@@ -117,7 +117,7 @@ class BookingRepository {
         $data = [
             'booking_id' => $bookingId,
             'meta_key' => $key,
-            'meta_value' => is_scalar($value) ? (string)$value : wp_json_encode($value),
+            'meta_value' => BookingMetaCodec::encode($value),
         ];
         if ($existingId) {
             return false !== $wpdb->update(
@@ -178,8 +178,7 @@ class BookingRepository {
         $rows = $wpdb->get_results($wpdb->prepare("SELECT meta_key, meta_value FROM {$this->metaTable} WHERE booking_id = %d", $bookingId));
         $meta = [];
         foreach ($rows as $row) {
-            $decoded = json_decode((string)$row->meta_value, true);
-            $meta[$row->meta_key] = (json_last_error() === JSON_ERROR_NONE && is_array($decoded)) ? $decoded : maybe_unserialize($row->meta_value);
+            $meta[$row->meta_key] = BookingMetaCodec::decode($row->meta_value);
         }
         return $meta;
     }
@@ -254,11 +253,7 @@ class BookingRepository {
             if (!isset($meta[$bookingId])) {
                 $meta[$bookingId] = [];
             }
-            $decoded = json_decode((string)$row->meta_value, true);
-            $meta[$bookingId][(string)$row->meta_key] =
-                (json_last_error() === JSON_ERROR_NONE && is_array($decoded))
-                    ? $decoded
-                    : maybe_unserialize($row->meta_value);
+            $meta[$bookingId][(string)$row->meta_key] = BookingMetaCodec::decode($row->meta_value);
         }
 
         return $meta;
