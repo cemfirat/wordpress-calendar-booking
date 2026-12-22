@@ -129,6 +129,7 @@ final class SetupReadiness {
         $resources = $wpdb->prefix . 'wpcb_resources';
         $mapping = $wpdb->prefix . 'wpcb_booking_type_resources';
 
+        // Check configuration only; existing bookings and provider conflicts are evaluated per availability request.
         $sql = "SELECT m.booking_type_id
                 FROM {$mapping} m
                 INNER JOIN {$types} t ON t.id = m.booking_type_id
@@ -140,6 +141,24 @@ final class SetupReadiness {
                       SELECT 1
                       FROM {$rules} ar
                       WHERE ar.is_active = 1
+                        AND ar.max_days_in_advance >= 1
+                        AND ar.min_notice_minutes < ((ar.max_days_in_advance + 1) * 1440)
+                        AND TIME_TO_SEC(ar.start_time) BETWEEN 0 AND 86399
+                        AND TIME_TO_SEC(ar.end_time) BETWEEN 1 AND 86399
+                        AND FLOOR(TIME_TO_SEC(ar.end_time) / 60) > FLOOR(TIME_TO_SEC(ar.start_time) / 60)
+                        AND (
+                            CASE
+                                WHEN t.duration_minutes <> 0 THEN t.duration_minutes
+                                ELSE ar.slot_duration_minutes
+                            END
+                        ) > 0
+                        AND (
+                            FLOOR(TIME_TO_SEC(ar.end_time) / 60)
+                            - FLOOR(TIME_TO_SEC(ar.start_time) / 60)
+                        ) >= CASE
+                            WHEN t.duration_minutes <> 0 THEN t.duration_minutes
+                            ELSE ar.slot_duration_minutes
+                        END
                         AND (
                             (ar.scope_type = 'resource' AND ar.scope_id = r.id)
                             OR (

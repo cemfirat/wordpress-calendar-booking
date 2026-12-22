@@ -121,7 +121,7 @@ Source checkouts require Composer/npm only for development. Release ZIPs already
 
 ## First-run readiness
 
-The **Kalender & Buchungen** dashboard includes a read-only setup checklist for the core path: public booking type, assigned active resource, effective availability, valid sender/time-zone settings, healthy scheduled queue jobs and a published booking surface. External calendar, payment, webhook and video-meeting connections are optional and do not block core readiness.
+The **Kalender & Buchungen** dashboard includes a read-only setup checklist for the core path: public booking type, assigned active resource, effective availability, valid sender/time-zone settings, healthy scheduled queue jobs and a published booking surface. Effective availability requires an applicable rule that fits the booking duration and whose notice period fits its booking horizon. This configuration check does not query existing bookings, exceptions or external calendars; it confirms that a slot can be configured, not that any particular slot is currently open. External calendar, payment, webhook and video-meeting connections are optional and do not block core readiness.
 
 Use the linked actions in the checklist to finish missing setup steps before publishing the booking page.
 

@@ -118,6 +118,81 @@ foreach ($ruleRows as $row) {
     $wpdb->update($wpdb->prefix . 'wpcb_availability_rules', ['is_active' => (int)$row->is_active], ['id' => (int)$row->id]);
 }
 wpcb_readiness_assert(wpcb_readiness_item($service->snapshot(), 'availability')['ready'] === true, 'Effective availability recovers after fixture restore.');
+$wpdb->query("UPDATE {$wpdb->prefix}wpcb_availability_rules SET is_active = 0");
+
+$effectivePair = $wpdb->get_row(
+    "SELECT t.id AS booking_type_id, t.duration_minutes, r.id AS resource_id
+     FROM {$wpdb->prefix}wpcb_booking_type_resources m
+     INNER JOIN {$wpdb->prefix}wpcb_booking_types t ON t.id = m.booking_type_id
+     INNER JOIN {$wpdb->prefix}wpcb_resources r ON r.id = m.resource_id
+     WHERE t.is_active = 1 AND t.is_public = 1 AND r.is_active = 1
+     ORDER BY m.booking_type_id ASC, m.resource_id ASC
+     LIMIT 1"
+);
+wpcb_readiness_assert($effectivePair !== null, 'An active public booking type and assigned resource fixture exists.');
+$oldDuration = (int)$effectivePair->duration_minutes;
+$wpdb->update($wpdb->prefix . 'wpcb_booking_types', ['duration_minutes' => 60], ['id' => (int)$effectivePair->booking_type_id]);
+$wpdb->insert($wpdb->prefix . 'wpcb_availability_rules', [
+    'scope_type' => 'booking_type',
+    'scope_id' => (int)$effectivePair->booking_type_id,
+    'weekday' => 1,
+    'start_time' => '09:00:00',
+    'end_time' => '09:30:00',
+    'slot_duration_minutes' => 30,
+    'buffer_before_minutes' => 0,
+    'buffer_after_minutes' => 0,
+    'min_notice_minutes' => 0,
+    'max_days_in_advance' => 30,
+    'is_active' => 1,
+    'created_at' => $now,
+    'updated_at' => $now,
+]);
+$feasibilityRuleId = (int)$wpdb->insert_id;
+wpcb_readiness_assert($feasibilityRuleId > 0, 'Effective-availability feasibility rule fixture is created.');
+wpcb_readiness_assert(
+    wpcb_readiness_item($service->snapshot(), 'availability')['ready'] === false,
+    'Availability shorter than the booking duration is reported as unusable.'
+);
+$wpdb->update(
+    $wpdb->prefix . 'wpcb_availability_rules',
+    ['end_time' => '10:00:00'],
+    ['id' => $feasibilityRuleId]
+);
+wpcb_readiness_assert(
+    wpcb_readiness_item($service->snapshot(), 'availability')['ready'] === true,
+    'Availability with enough time for the booking duration is usable.'
+);
+$wpdb->update(
+    $wpdb->prefix . 'wpcb_availability_rules',
+    ['min_notice_minutes' => 2880, 'max_days_in_advance' => 1],
+    ['id' => $feasibilityRuleId]
+);
+wpcb_readiness_assert(
+    wpcb_readiness_item($service->snapshot(), 'availability')['ready'] === false,
+    'A notice period beyond the inclusive booking horizon is reported as unusable.'
+);
+$wpdb->update(
+    $wpdb->prefix . 'wpcb_availability_rules',
+    ['min_notice_minutes' => 0],
+    ['id' => $feasibilityRuleId]
+);
+wpcb_readiness_assert(
+    wpcb_readiness_item($service->snapshot(), 'availability')['ready'] === true,
+    'Availability recovers when its notice period fits the booking horizon.'
+);
+$wpdb->delete($wpdb->prefix . 'wpcb_availability_rules', ['id' => $feasibilityRuleId]);
+$wpdb->update(
+    $wpdb->prefix . 'wpcb_booking_types',
+    ['duration_minutes' => $oldDuration],
+    ['id' => (int)$effectivePair->booking_type_id]
+);
+foreach ($ruleRows as $row) {
+    $wpdb->update($wpdb->prefix . 'wpcb_availability_rules', ['is_active' => (int)$row->is_active], ['id' => (int)$row->id]);
+}
+wpcb_readiness_assert(
+    wpcb_readiness_item($service->snapshot(), 'availability')['ready'] === true,
+    'Original availability rules recover after feasibility fixtures are removed.'
+);
 
 $oldSettings = get_option('wpcb_settings', []);
 $badSettings = (array)$oldSettings;
